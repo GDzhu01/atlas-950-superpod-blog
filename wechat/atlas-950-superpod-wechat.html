@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>微信公众号排版版 · 基于 vLLM Ascend 在 Atlas 950 SuperPoD 上部署 DeepSeek-V4.1-Flash</title>
+</head>
+<body style="margin:0;padding:0;background:#f5f5f5;">
+<section style="max-width:680px;margin:0 auto;padding:20px 16px 40px;font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans SC",sans-serif;font-size:15px;line-height:1.8;color:#192128;background:#ffffff;letter-spacing:0.01em;">
+
+<section style="margin:0 0 22px;padding:14px 16px;background:#faf8f4;border-left:4px solid #c9801e;border-radius:4px;font-size:14.5px;line-height:1.78;color:#374151;">
+我们在 64 卡 Atlas 950 SuperPoD 配置上，对 vLLM Ascend 运行 DeepSeek-V4.1-Flash 的 Decode 性能进行了实测评估。128K/1K 基准测试覆盖了六个 Batch Size；同时，我们也测试了 Decode 从 DEP8 扩展至 DEP64 的表现，并深入剖析了支撑这些结果背后的框架优化、MegaMoE 算子优化以及硬件架构设计。
+</section>
+
+<h2 style="margin:32px 0 14px;padding:8px 0 8px 12px;border-left:4px solid #c9801e;font-size:19px;font-weight:700;line-height:1.35;color:#132337;background:linear-gradient(90deg,#faf6ef 0%,#ffffff 100%);">Atlas 950 SuperPoD 上的 Decode 性能</h2>
+<p style="margin:0 0 14px;text-align:justify;">图 1 展示了 Atlas 950 SuperPoD 在 DEP64 配置下的实测 Decode 性能点，每个数据点对应一种单 NPU Batch Size。</p>
+<section style="margin:18px 0 20px;text-align:center;"><img src="./fig01-decode-zh.png" alt="图 1. vLLM Ascend（W4A4 路径）在 128K/1K 负载下的实测结果，以及 DeepInfer 官方数据点作为参考。" style="max-width:100%;height:auto;display:block;margin:0 auto;border:1px solid #e8e3db;border-radius:6px;" /><p style="margin:8px 0 0;font-size:13px;line-height:1.55;color:#64748b;text-align:center;">图 1. vLLM Ascend（W4A4 路径）在 128K/1K 负载下的实测结果，以及 DeepInfer 官方数据点作为参考。</p></section>
+
+<section style="margin:16px 0 18px;overflow-x:auto;">
+<table style="width:100%;border-collapse:collapse;font-size:13px;line-height:1.48;color:#192128;border:1px solid #e4dfd7;">
+<thead><tr>
+<th style="padding:8px 6px;background:#f7f3ed;border-bottom:1px solid #dfd8cd;font-weight:700;color:#132337;text-align:right;white-space:nowrap;">单卡 BS</th>
+<th style="padding:8px 6px;background:#f7f3ed;border-bottom:1px solid #dfd8cd;font-weight:700;color:#132337;text-align:right;white-space:nowrap;">vLLM Ascend<br/>tok/s/user</th>
+<th style="padding:8px 6px;background:#f7f3ed;border-bottom:1px solid #dfd8cd;font-weight:700;color:#132337;text-align:right;white-space:nowrap;">vLLM Ascend<br/>tok/s/NPU</th>
+<th style="padding:8px 6px;background:#f7f3ed;border-bottom:1px solid #dfd8cd;font-weight:700;color:#132337;text-align:right;white-space:nowrap;">DeepInfer<br/>tok/s/user</th>
+<th style="padding:8px 6px;background:#f7f3ed;border-bottom:1px solid #dfd8cd;font-weight:700;color:#132337;text-align:right;white-space:nowrap;">DeepInfer<br/>tok/s/NPU</th>
+</tr></thead>
+<tbody>
+<tr><td style="padding:7px 6px;border-bottom:1px solid #ece7df;text-align:right;font-variant-numeric:tabular-nums;">8</td><td style="padding:7px 6px;border-bottom:1px solid #ece7df;text-align:right;font-variant-numeric:tabular-nums;">319.88</td><td style="padding:7px 6px;border-bottom:1px solid #ece7df;text-align:right;font-variant-numeric:tabular-nums;">2,559.02</td><td style="padding:7px 6px;border-bottom:1px solid #ece7df;text-align:right;font-variant-numeric:tabular-nums;">332</td><td style="padding:7px 6px;border-bottom:1px solid #ece7df;text-align:right;font-variant-numeric:tabular-nums;">2,660</td></tr>
+<tr style="background:#fcfbf8;"><td style="padding:7px 6px;border-bottom:1px solid #ece7df;text-align:right;font-variant-numeric:tabular-nums;">16</td><td style="padding:7px 6px;border-bottom:1px solid #ece7df;text-align:right;font-variant-numeric:tabular-nums;">276.31</td><td style="padding:7px 6px;border-bottom:1px solid #ece7df;text-align:right;font-variant-numeric:tabular-nums;">4,420.92</td><td style="padding:7px 6px;border-bottom:1px solid #ece7df;text-align:right;font-variant-numeric:tabular-nums;">295</td><td style="padding:7px 6px;border-bottom:1px solid #ece7df;text-align:right;font-variant-numeric:tabular-nums;">4,730</td></tr>
+<tr><td style="padding:7px 6px;border-bottom:1px solid #ece7df;text-align:right;font-variant-numeric:tabular-nums;">32</td><td style="padding:7px 6px;border-bottom:1px solid #ece7df;text-align:right;font-variant-numeric:tabular-nums;">206.40</td><td style="padding:7px 6px;border-bottom:1px solid #ece7df;text-align:right;font-variant-numeric:tabular-nums;">6,604.65</td><td style="padding:7px 6px;border-bottom:1px solid #ece7df;text-align:right;font-variant-numeric:tabular-nums;">213</td><td style="padding:7px 6px;border-bottom:1px solid #ece7df;text-align:right;font-variant-numeric:tabular-nums;">6,810</td></tr>
+<tr style="background:#fcfbf8;"><td style="padding:7px 6px;border-bottom:1px solid #ece7df;text-align:right;font-variant-numeric:tabular-nums;">64</td><td style="padding:7px 6px;border-bottom:1px solid #ece7df;text-align:right;font-variant-numeric:tabular-nums;">132.96</td><td style="padding:7px 6px;border-bottom:1px solid #ece7df;text-align:right;font-variant-numeric:tabular-nums;">8,509.57</td><td style="padding:7px 6px;border-bottom:1px solid #ece7df;text-align:right;font-variant-numeric:tabular-nums;">131</td><td style="padding:7px 6px;border-bottom:1px solid #ece7df;text-align:right;font-variant-numeric:tabular-nums;">8,390</td></tr>
+<tr><td style="padding:7px 6px;border-bottom:1px solid #ece7df;text-align:right;font-variant-numeric:tabular-nums;">128</td><td style="padding:7px 6px;border-bottom:1px solid #ece7df;text-align:right;font-variant-numeric:tabular-nums;">77.84</td><td style="padding:7px 6px;border-bottom:1px solid #ece7df;text-align:right;font-variant-numeric:tabular-nums;">9,964.15</td><td style="padding:7px 6px;border-bottom:1px solid #ece7df;text-align:right;font-variant-numeric:tabular-nums;">71.3</td><td style="padding:7px 6px;border-bottom:1px solid #ece7df;text-align:right;font-variant-numeric:tabular-nums;">9,130</td></tr>
+<tr style="background:#fcfbf8;"><td style="padding:7px 6px;border-bottom:1px solid #ece7df;text-align:right;font-variant-numeric:tabular-nums;">256</td><td style="padding:7px 6px;border-bottom:1px solid #ece7df;text-align:right;font-variant-numeric:tabular-nums;">43.21</td><td style="padding:7px 6px;border-bottom:1px solid #ece7df;text-align:right;font-variant-numeric:tabular-nums;">11,062.70</td><td style="padding:7px 6px;border-bottom:1px solid #ece7df;text-align:right;font-variant-numeric:tabular-nums;">38.8</td><td style="padding:7px 6px;border-bottom:1px solid #ece7df;text-align:right;font-variant-numeric:tabular-nums;">9,940</td></tr>
+</tbody>
+</table>
+</section>
+<p style="margin:-8px 0 16px;font-size:12.5px;line-height:1.55;color:#64748b;">注：DeepInfer 数值为从官方 Decode 曲线图 [1] 中读取的近似坐标。</p>
+
+<h3 style="margin:24px 0 10px;font-size:16.5px;font-weight:700;line-height:1.4;color:#132337;">测试配置</h3>
+<p style="margin:0 0 14px;text-align:justify;">本次 DeepSeek-V4.1-Flash Decode 基准测试基于 <strong>vLLM Ascend</strong> 运行，跨 8 个节点共 64 张 NPU，采用 <strong>DEP64</strong> 配置，即 <strong>DP64 + EP64 + TP1</strong>。目标模型包含 384 个路由专家，每个 Rank 额外配置 1 个冗余专家副本，因此每张 NPU 部署 7 个物理专家。128K/1K 负载采用 <strong>131,072 tokens</strong> 的逻辑输入长度（使用 Mock KV）和每请求 <strong>1,024 tokens</strong> 的输出长度。DSpark 每步生成 3 个草稿 token，模拟接受长度（synthetic acceptance length）为 3.25。</p>
+<p style="margin:0 0 14px;text-align:justify;">六个 Batch Size 均在所有 64 个 Rank 达到目标 Batch Size 且无排队的稳态区间下统计。本文以单 NPU 每秒生成 token 数（output tok/s/NPU）衡量输出吞吐，并将其除以单 NPU Batch Size 得到等效单用户生成速度（tok/s/user）。</p>
+
+<h2 style="margin:32px 0 14px;padding:8px 0 8px 12px;border-left:4px solid #c9801e;font-size:19px;font-weight:700;line-height:1.35;color:#132337;background:linear-gradient(90deg,#faf6ef 0%,#ffffff 100%);">通过更大的专家并行（Wide EP）扩展 Decode 性能</h2>
+<p style="margin:0 0 14px;text-align:justify;">在<strong>单 NPU 32 并发请求的 128K 输入 Wide EP 基准测试</strong>中，<strong>vLLM Ascend</strong> 的输出吞吐从 DEP8 时的 <strong>3,409.63</strong> 提升至 DEP64 时的 <strong>6,604.65 output tok/s/NPU</strong>（在测试配置范围内提升 <strong>+93.7%</strong>）。同一范围内，平均单步 Decode 耗时从 <strong>30.13 ms 降至 15.80 ms</strong>。全部四种配置均采用强制均衡路由（forced balanced routing）、每 NPU 1 个冗余目标专家，以及 3 个草稿 token、模拟接受长度 3.25 的 DSpark 配置。</p>
+<section style="margin:18px 0 20px;text-align:center;"><img src="./fig02-wide-ep-zh.png" alt="图 2. EP8 至 EP64 的平均 Decode 单步耗时拆解，柱状图上方标注对应的单 NPU 输出吞吐。" style="max-width:100%;height:auto;display:block;margin:0 auto;border:1px solid #e8e3db;border-radius:6px;" /><p style="margin:8px 0 0;font-size:13px;line-height:1.55;color:#64748b;text-align:center;">图 2. EP8 至 EP64 的平均 Decode 单步耗时拆解，柱状图上方标注对应的单 NPU 输出吞吐。</p></section>
+
+<section style="margin:16px 0 18px;overflow-x:auto;">
+<table style="width:100%;border-collapse:collapse;font-size:13px;line-height:1.48;color:#192128;border:1px solid #e4dfd7;">
+<thead><tr>
+<th style="padding:8px 6px;background:#f7f3ed;border-bottom:1px solid #dfd8cd;font-weight:700;color:#132337;text-align:left;white-space:nowrap;">配置</th>
+<th style="padding:8px 6px;background:#f7f3ed;border-bottom:1px solid #dfd8cd;font-weight:700;color:#132337;text-align:right;white-space:nowrap;">总并发</th>
+<th style="padding:8px 6px;background:#f7f3ed;border-bottom:1px solid #dfd8cd;font-weight:700;color:#132337;text-align:right;white-space:nowrap;">单卡专家</th>
+<th style="padding:8px 6px;background:#f7f3ed;border-bottom:1px solid #dfd8cd;font-weight:700;color:#132337;text-align:left;white-space:nowrap;">Engram</th>
+<th style="padding:8px 6px;background:#f7f3ed;border-bottom:1px solid #dfd8cd;font-weight:700;color:#132337;text-align:right;white-space:nowrap;">吞吐<br/>(tok/s/NPU)</th>
+<th style="padding:8px 6px;background:#f7f3ed;border-bottom:1px solid #dfd8cd;font-weight:700;color:#132337;text-align:right;white-space:nowrap;">单步<br/>(ms)</th>
+<th style="padding:8px 6px;background:#f7f3ed;border-bottom:1px solid #dfd8cd;font-weight:700;color:#132337;text-align:right;white-space:nowrap;">MegaMoE<br/>(ms)</th>
+</tr></thead>
+<tbody>
+<tr><td style="padding:7px 6px;border-bottom:1px solid #ece7df;text-align:left;">DEP8</td><td style="padding:7px 6px;border-bottom:1px solid #ece7df;text-align:right;font-variant-numeric:tabular-nums;">256</td><td style="padding:7px 6px;border-bottom:1px solid #ece7df;text-align:right;font-variant-numeric:tabular-nums;">49</td><td style="padding:7px 6px;border-bottom:1px solid #ece7df;text-align:left;">CPU</td><td style="padding:7px 6px;border-bottom:1px solid #ece7df;text-align:right;font-variant-numeric:tabular-nums;">3,409.63</td><td style="padding:7px 6px;border-bottom:1px solid #ece7df;text-align:right;font-variant-numeric:tabular-nums;">30.13</td><td style="padding:7px 6px;border-bottom:1px solid #ece7df;text-align:right;font-variant-numeric:tabular-nums;">18.16</td></tr>
+<tr style="background:#fcfbf8;"><td style="padding:7px 6px;border-bottom:1px solid #ece7df;text-align:left;">DEP16</td><td style="padding:7px 6px;border-bottom:1px solid #ece7df;text-align:right;font-variant-numeric:tabular-nums;">512</td><td style="padding:7px 6px;border-bottom:1px solid #ece7df;text-align:right;font-variant-numeric:tabular-nums;">25</td><td style="padding:7px 6px;border-bottom:1px solid #ece7df;text-align:left;">HBM</td><td style="padding:7px 6px;border-bottom:1px solid #ece7df;text-align:right;font-variant-numeric:tabular-nums;">4,738.41</td><td style="padding:7px 6px;border-bottom:1px solid #ece7df;text-align:right;font-variant-numeric:tabular-nums;">21.46</td><td style="padding:7px 6px;border-bottom:1px solid #ece7df;text-align:right;font-variant-numeric:tabular-nums;">10.45</td></tr>
+<tr><td style="padding:7px 6px;border-bottom:1px solid #ece7df;text-align:left;">DEP32</td><td style="padding:7px 6px;border-bottom:1px solid #ece7df;text-align:right;font-variant-numeric:tabular-nums;">1,024</td><td style="padding:7px 6px;border-bottom:1px solid #ece7df;text-align:right;font-variant-numeric:tabular-nums;">13</td><td style="padding:7px 6px;border-bottom:1px solid #ece7df;text-align:left;">HBM</td><td style="padding:7px 6px;border-bottom:1px solid #ece7df;text-align:right;font-variant-numeric:tabular-nums;">5,988.60</td><td style="padding:7px 6px;border-bottom:1px solid #ece7df;text-align:right;font-variant-numeric:tabular-nums;">17.32</td><td style="padding:7px 6px;border-bottom:1px solid #ece7df;text-align:right;font-variant-numeric:tabular-nums;">6.69</td></tr>
+<tr style="background:#fcfbf8;"><td style="padding:7px 6px;border-bottom:1px solid #ece7df;text-align:left;">DEP64</td><td style="padding:7px 6px;border-bottom:1px solid #ece7df;text-align:right;font-variant-numeric:tabular-nums;">2,048</td><td style="padding:7px 6px;border-bottom:1px solid #ece7df;text-align:right;font-variant-numeric:tabular-nums;">7</td><td style="padding:7px 6px;border-bottom:1px solid #ece7df;text-align:left;">HBM</td><td style="padding:7px 6px;border-bottom:1px solid #ece7df;text-align:right;font-variant-numeric:tabular-nums;">6,604.65</td><td style="padding:7px 6px;border-bottom:1px solid #ece7df;text-align:right;font-variant-numeric:tabular-nums;">15.80</td><td style="padding:7px 6px;border-bottom:1px solid #ece7df;text-align:right;font-variant-numeric:tabular-nums;">5.06</td></tr>
+</tbody>
+</table>
+</section>
+
+<h3 style="margin:24px 0 10px;font-size:16.5px;font-weight:700;line-height:1.4;color:#132337;">更大 EP 的耗时收益来自哪里</h3>
+<p style="margin:0 0 14px;text-align:justify;">更大的 EP 通信组将目标模型的 384 个路由专家切分到更多设备上。在每张 NPU 保留 1 个冗余专家的前提下，本地专家数从 <strong>EP8 时的 49 个</strong>依次降至 <strong>EP16 的 25 个</strong>、<strong>EP32 的 13 个</strong>以及 <strong>EP64 的 7 个</strong>；目标模型 MegaMoE 的单步耗时随之从 <strong>18.16 ms</strong> 降至 <strong>5.06 ms</strong>。</p>
+<p style="margin:0 0 14px;text-align:justify;">EP8 配置下 Engram 采用 CPU offload，而从 EP16 到 EP64，Engram 均常驻 HBM。在这三组 HBM 配置中，EP64 相比 EP16 的单 NPU 吞吐高出 <strong>39.4%</strong>，平均单步耗时缩短 <strong>5.66 ms</strong>。其中目标模型 MegaMoE 耗时减少 <strong>5.39 ms</strong>，占净单步耗时降幅的约 <strong>95%</strong>；目标模型其余部分的耗时则基本稳定在 8 ms 左右（<strong>EP16 为 8.17 ms</strong>，<strong>EP64 为 8.22 ms</strong>）。</p>
+
+<h3 style="margin:24px 0 10px;font-size:16.5px;font-weight:700;line-height:1.4;color:#132337;">DEP64 带来了什么</h3>
+<p style="margin:0 0 14px;text-align:justify;">从 DEP32 扩展到 DEP64，在相同单 NPU Batch Size 下，系统总并发请求数翻倍（从 <strong>1,024 增至 2,048</strong>），单 NPU 输出吞吐提升 <strong>10.29%</strong>，平均单步耗时从 <strong>17.32 ms 降至 15.80 ms</strong>。相比 EP16 到 EP32 观测到的 <strong>26.4%</strong> 增幅，这一阶段的边际吞吐增益有所收窄。到 EP64 时，目标模型 MegaMoE 耗时已降至 <strong>5.06 ms/step</strong>，而目标模型其余部分占 <strong>8.22 ms/step</strong>，进一步压缩 MoE 在整个 Decode 单步中可撬动的优化空间变小。</p>
+
+<h2 style="margin:32px 0 14px;padding:8px 0 8px 12px;border-left:4px solid #c9801e;font-size:19px;font-weight:700;line-height:1.35;color:#132337;background:linear-gradient(90deg,#faf6ef 0%,#ffffff 100%);">面向 Decode 的框架优化</h2>
+
+<h3 style="margin:24px 0 10px;font-size:16.5px;font-weight:700;line-height:1.4;color:#132337;">降低 Attention 元数据开销</h3>
+<p style="margin:0 0 14px;text-align:justify;">我们按 Batch 仅计算一次请求边界与逻辑窗口位置，并在多个 KV Cache Group 之间共享。对于兼容的 Cache Group，我们将原本一连串零碎小算子替换为两个批量融合 Kernel——一个负责 Slot Mapping，另一个负责滑动窗口索引（sliding-window indices）；同时在同一计算图 shape 的多次重放之间，直接复用预分配缓冲区的内存视图。</p>
+<p style="margin:0 0 14px;text-align:justify;">这些元数据优化显著降低了 Host 侧停顿，在<strong>每 DP Rank 8 个请求</strong>的场景下将 Decode 单步耗时中位数缩短了 <strong>20%</strong>，在高吞吐场景下单步节省超过 <strong>400 µs</strong>。</p>
+<p style="margin:0 0 14px;text-align:justify;">此外，我们还将 Indexer 元数据准备过程捕获到 Decode 计算图内的独立流（stream）中：一旦 Batch 输入就绪即启动执行，与主流上靠前的模型层并行执行；当后续前向传播中 Indexer 需要使用这些结果时，再通过图内依赖完成流同步。</p>
+<section style="margin:18px 0 20px;text-align:center;"><img src="./fig03-attention-metadata.png" alt="图 3. 兼容的 KV Cache Group 共享元数据并合并为两个批量 Kernel；Indexer 元数据准备与靠前的模型层并行执行，并在 Indexer 使用结果前通过图依赖完成同步。" style="max-width:100%;height:auto;display:block;margin:0 auto;border:1px solid #e8e3db;border-radius:6px;" /><p style="margin:8px 0 0;font-size:13px;line-height:1.55;color:#64748b;text-align:center;">图 3. 兼容的 KV Cache Group 共享元数据并合并为两个批量 Kernel；Indexer 元数据准备与靠前的模型层并行执行，并在 Indexer 使用结果前通过图依赖完成同步。</p></section>
+
+<h3 style="margin:24px 0 10px;font-size:16.5px;font-weight:700;line-height:1.4;color:#132337;">CPU 线程绑核助力 Wide-EP Decode</h3>
+<p style="margin:0 0 14px;text-align:justify;">Decode 单步越短，Host 侧准备并下发下一个 Batch 的时间窗口就越紧张。在 Wide EP 场景下，只要任意一个 Rank 下发滞后，其他 Rank 就会在下一轮专家通信处被迫等待。为此，我们将每个 Rank 的 EngineCore 和 Worker 绑定到其对应 NPU 本地 NUMA 节点上的专属 CPU 资源池。将这些线程限定在同一资源池内，既能避免跨核迁移、降低算子下发抖动，也能通过为每个 Rank 分配独立资源池，减少单机内多 Rank 之间的 CPU 争抢。</p>
+<p style="margin:0 0 14px;text-align:justify;">在单个 Rank 内部，我们进一步将调度与算子下发同运行时维护（housekeeping）线程隔离开来。在小 Batch 典型配置下，EngineCore 与 Worker 共享 <strong>5 个逻辑 CPU</strong>，专门负责请求调度、Batch 准备与算子下发；而 Worker 的 ACL、资源释放（release）以及运行时回收（runtime recycle）线程则分别绑定在该资源池之外的独立逻辑 CPU 上。</p>
+<section style="margin:18px 0 20px;text-align:center;"><img src="./fig04-cpu-affinity.png" alt="图 4. 每个 Rank 拥有独立的 CPU 资源池。局部放大视图展示了小 Batch 场景的绑核布局：EngineCore 与 Worker 共享 5 个逻辑 CPU，另有 3 个逻辑 CPU 专用于运行时维护线程。" style="max-width:100%;height:auto;display:block;margin:0 auto;border:1px solid #e8e3db;border-radius:6px;" /><p style="margin:8px 0 0;font-size:13px;line-height:1.55;color:#64748b;text-align:center;">图 4. 每个 Rank 拥有独立的 CPU 资源池。局部放大视图展示了小 Batch 场景的绑核布局：EngineCore 与 Worker 共享 5 个逻辑 CPU，另有 3 个逻辑 CPU 专用于运行时维护线程。</p></section>
+
+<h3 style="margin:24px 0 10px;font-size:16.5px;font-weight:700;line-height:1.4;color:#132337;">Attention 输出投影的细粒度 TP</h3>
+<p style="margin:0 0 14px;text-align:justify;">纯 DP Decode 会在每个 Rank 上完整复制 Attention 输出投影权重。vLLM Ascend 支持在 DP 子组内对该投影进行切分，同时保持各 Rank 对自身请求的归属不变。对于两阶段 DSA 输出投影，<code style="padding:2px 5px;background:#f3efe8;color:#815318;border-radius:3px;font-family:Consolas,Menlo,monospace;font-size:13.5px;">wo_a</code> 按 Attention 输出分组切分，<code style="padding:2px 5px;background:#f3efe8;color:#815318;border-radius:3px;font-family:Consolas,Menlo,monospace;font-size:13.5px;">wo_b</code> 按对应的输入通道切分，从而减少单张 NPU 需要存储和读取的投影权重体积 [2]。</p>
+<p style="margin:0 0 14px;text-align:justify;">执行时，先通过一次 <strong>All-to-All</strong> 将各组激活发送到持有对应权重分片的 Rank；每个 Rank 用本地 <code style="padding:2px 5px;background:#f3efe8;color:#815318;border-radius:3px;font-family:Consolas,Menlo,monospace;font-size:13.5px;">wo_a</code> 和 <code style="padding:2px 5px;background:#f3efe8;color:#815318;border-radius:3px;font-family:Consolas,Menlo,monospace;font-size:13.5px;">wo_b</code> 分片对子组内所有 Rank 的 token 完成计算；随后通过 <strong>Reduce-Scatter</strong> 对局部投影结果求和，并将每个 token 的完整输出返回给原始 Rank。DSA 路径采用按 Decode 计算图尺寸预分配的固定容量交换缓冲区。</p>
+<section style="margin:18px 0 20px;text-align:center;"><img src="./fig05-oproj-tp.png" alt="图 5. 每个 Rank 为两个 Batch 计算其分配到的 Attention 输出分组投影，再收回属于自身 token 的完整投影结果。" style="max-width:100%;height:auto;display:block;margin:0 auto;border:1px solid #e8e3db;border-radius:6px;" /><p style="margin:8px 0 0;font-size:13px;line-height:1.55;color:#64748b;text-align:center;">图 5. 每个 Rank 为两个 Batch 计算其分配到的 Attention 输出分组投影，再收回属于自身 token 的完整投影结果。</p></section>
+
+<h3 style="margin:24px 0 10px;font-size:16.5px;font-weight:700;line-height:1.4;color:#132337;">LM Head 的细粒度 TP</h3>
+<p style="margin:0 0 14px;text-align:justify;">LM Head 负责将最终隐状态映射为词表 Logits。vLLM Ascend 支持在 DP 子组内沿<strong>词表维度</strong>切分 LM Head 权重，使每个 Rank 仅存储和读取自身负责的词表分片。Runner 会先将隐状态行填充（pad）至固定容量，通过 <strong>All-Gather</strong> 在子组内共享；随后各 Rank 通过本地 GEMM 计算汇聚后的隐状态在自身词表分片上的 Logits；最后通过 <strong>All-to-All</strong> 将 Logits 分片返回给各自请求的归属 Rank，由其拼装完整词表 Logits 并完成采样 [3]。</p>
+<p style="margin:0 0 14px;text-align:justify;">该切分通过 <code style="padding:2px 5px;background:#f3efe8;color:#815318;border-radius:3px;font-family:Consolas,Menlo,monospace;font-size:13.5px;">finegrained_tp_config.lmhead_tensor_parallel_size</code> 配置。LM Head 细粒度 TP 同时支持 Eager 与图模式执行，适用于独立 MoE 服务与 PD 分离 Decode，也可与标准 TP 组合使用——组合模式下，最后再执行一次 TP All-Gather 即可为每个归属 Rank 补齐完整词表。</p>
+<section style="margin:18px 0 20px;text-align:center;"><img src="./fig06-lmhead-tp.png" alt="图 6. 本示例对应标准 TP=1。每个 Rank 用本地词表分片计算两个 Batch 的对应 Logits，并收回属于自身请求的完整词表 Logits。" style="max-width:100%;height:auto;display:block;margin:0 auto;border:1px solid #e8e3db;border-radius:6px;" /><p style="margin:8px 0 0;font-size:13px;line-height:1.55;color:#64748b;text-align:center;">图 6. 本示例对应标准 TP=1。每个 Rank 用本地词表分片计算两个 Batch 的对应 Logits，并收回属于自身请求的完整词表 Logits。</p></section>
+
+<h2 style="margin:32px 0 14px;padding:8px 0 8px 12px;border-left:4px solid #c9801e;font-size:19px;font-weight:700;line-height:1.35;color:#132337;background:linear-gradient(90deg,#faf6ef 0%,#ffffff 100%);">深入底层 · 基于 W4A4 优化 MegaMoE</h2>
+<p style="margin:0 0 14px;text-align:justify;">Wide EP 扩展测试清楚地说明了优化 MegaMoE 的价值：即便扩展到 EP64，在单 NPU 32 并发请求下，目标模型 MegaMoE 仍占 15.80 ms 平均单步耗时的 5.06 ms。我们针对路由专家路径上的三个关键环节进行了优化：从 MegaMHC 到 Dispatch 的衔接、两次专家矩阵乘之间的激活处理，以及专家输出返回至 token 归属 Rank 的通信与归约过程。</p>
+
+<h3 style="margin:24px 0 10px;font-size:16.5px;font-weight:700;line-height:1.4;color:#132337;">MegaMHC 到路由专家的直接衔接</h3>
+<p style="margin:0 0 14px;text-align:justify;">MegaMHC 将归一化后的激活量化为两路输出。面向路由专家分支，它直接把紧凑打包的 MXFP4 E2M1 激活值与缩放因子（scales）写入 MegaMoE 通信缓冲区。Dispatch 直接从源 Rank 拉取该量化表示，Gate/Up 分组矩阵乘（GMM1）则在 Cube 核（AIC）上以打包 W4 权重及对应缩放因子执行 FP4 × FP4 计算。</p>
+<p style="margin:0 0 14px;text-align:justify;">共享专家则在源 Rank 本地运行，使用 MXFP8 激活与独立的一组缩放因子。这样既保留了共享专家的 A8W8 精度路径，又让路由专家得以全面切换到 W4A4。</p>
+
+<h3 style="margin:24px 0 10px;font-size:16.5px;font-weight:700;line-height:1.4;color:#132337;">融合 GMM1 与 GMM2 之间的计算</h3>
+<p style="margin:0 0 14px;text-align:justify;">路由分支的后处理（epilogue）在 Vector 核（AIV）上完成融合执行：依次施加 SwiGLU 激活、乘以路由权重，并将结果重新量化为 MXFP4。随后的 Down 投影（GMM2）直接读取并计算打包后的 FP4 数值与 E8M0 缩放因子，使两次路由专家矩阵乘均运行在 FP4 × FP4 路径上。最终，Combine 将路由专家输出返回到 token 原本所在的 Rank，并与本地共享专家的输出相加。</p>
+<section style="margin:18px 0 20px;text-align:center;"><img src="./fig07-megamoe-fused.png" alt="图 7. MegaMHC 为路由分支写出 MXFP4，为本地共享分支写出 MXFP8；路由后处理直接打包生成 GMM2 输入，最终由 Combine 返回结果。" style="max-width:100%;height:auto;display:block;margin:0 auto;border:1px solid #e8e3db;border-radius:6px;" /><p style="margin:8px 0 0;font-size:13px;line-height:1.55;color:#64748b;text-align:center;">图 7. MegaMHC 为路由分支写出 MXFP4，为本地共享分支写出 MXFP8；路由后处理直接打包生成 GMM2 输入，最终由 Combine 返回结果。</p></section>
+
+<h3 style="margin:24px 0 10px;font-size:16.5px;font-weight:700;line-height:1.4;color:#132337;">基于 URMA 直接返回专家输出</h3>
+<p style="margin:0 0 14px;text-align:justify;"><strong>URMA（Unified Remote Memory Access，统一远程内存访问）</strong>可在 UnifiedBus 之上提供远程内存访问能力 [4]。在 MegaMoE Combine 阶段，专家所在 Rank 直接从全局内存读取已完成的 GMM2 输出分块（tile），绕过发送端的 Unified Buffer 中转拷贝，直接写入 token 归属 Rank 的接收缓冲区。每个 tile 计算完成即立刻提交发送，使通信与后续 tile 的计算得以重叠；算子内部统一负责完成检测与缓冲区复用。</p>
+
+<h3 style="margin:24px 0 10px;font-size:16.5px;font-weight:700;line-height:1.4;color:#132337;">Data-as-Flag 完成检测</h3>
+<p style="margin:0 0 14px;text-align:justify;">接收端 Rank 会预先用保留的 <strong>BF16 哨兵值（sentinel）</strong>初始化每个接收槽位。当 URMA 写入的数据到达时，数据本身会直接覆写该哨兵值。Vector 核在单次遍历接收数据的过程中，同时完成就绪检测与已到达专家输出的累加；一旦某个 token 选中的全部专家结果均已返回，即提交该 token 的路由结果，并叠加本地共享专家输出。快路径通过双缓冲接收槽位最多可同时跟踪 16 个候选 token，从而允许部分路由尚未到达的 token 等待，而其他已就绪的 token 率先完成提交。</p>
+<section style="margin:18px 0 20px;text-align:center;"><img src="./fig08-megamoe-urma.png" alt="图 8. 每个完成的专家输出 tile 直接写入目标槽位；在 token 归属 Rank 上，Data-as-Flag 同步检测到达状态并在 token 就绪后完成专家输出归约。" style="max-width:100%;height:auto;display:block;margin:0 auto;border:1px solid #e8e3db;border-radius:6px;" /><p style="margin:8px 0 0;font-size:13px;line-height:1.55;color:#64748b;text-align:center;">图 8. 每个完成的专家输出 tile 直接写入目标槽位；在 token 归属 Rank 上，Data-as-Flag 同步检测到达状态并在 token 就绪后完成专家输出归约。</p></section>
+
+<h3 style="margin:24px 0 10px;font-size:16.5px;font-weight:700;line-height:1.4;color:#132337;">同输入规模下的 EP64 算子实测</h3>
+<p style="margin:0 0 14px;text-align:justify;">EP64 算子基准测试以相同单 Rank Batch Size 下的 W4A8 路径作为基线。实测 MegaMoE 加速比从 <strong>Batch 128 时的 1.065×</strong> 提升至 <strong>Batch 1,024 时的 1.276×</strong>。</p>
+<section style="margin:18px 0 20px;text-align:center;"><img src="./fig09-megamoe-zh.png" alt="图 9. 同输入规模下 MegaMoE W4A4 相对 W4A8 基线（虚线）的算子加速比。" style="max-width:100%;height:auto;display:block;margin:0 auto;border:1px solid #e8e3db;border-radius:6px;" /><p style="margin:8px 0 0;font-size:13px;line-height:1.55;color:#64748b;text-align:center;">图 9. 同输入规模下 MegaMoE W4A4 相对 W4A8 基线（虚线）的算子加速比。</p></section>
+
+<h2 style="margin:32px 0 14px;padding:8px 0 8px 12px;border-left:4px solid #c9801e;font-size:19px;font-weight:700;line-height:1.35;color:#132337;background:linear-gradient(90deg,#faf6ef 0%,#ffffff 100%);">走进 Atlas 950 SuperPoD</h2>
+<p style="margin:0 0 14px;text-align:justify;">Atlas 950 SuperPoD 采用 Ascend 950DT NPU、Kunpeng 950 宿主机处理器以及华为 UnifiedBus 互联架构。根据华为公开规格，<strong>单个计算柜包含 64 张 Ascend 950DT NPU 与 16 颗宿主机 CPU</strong> [5][6]。</p>
+
+<h3 style="margin:24px 0 10px;font-size:16.5px;font-weight:700;line-height:1.4;color:#132337;">Ascend 950DT 的计算与显存</h3>
+<section style="margin:16px 0 18px;overflow-x:auto;">
+<table style="width:100%;border-collapse:collapse;font-size:13px;line-height:1.48;color:#192128;border:1px solid #e4dfd7;">
+<thead><tr>
+<th style="padding:8px 6px;background:#f7f3ed;border-bottom:1px solid #dfd8cd;font-weight:700;color:#132337;text-align:left;white-space:nowrap;">公开规格项</th>
+<th style="padding:8px 6px;background:#f7f3ed;border-bottom:1px solid #dfd8cd;font-weight:700;color:#132337;text-align:right;white-space:nowrap;">64 NPU 计算柜</th>
+</tr></thead>
+<tbody>
+<tr><td style="padding:7px 6px;border-bottom:1px solid #ece7df;text-align:left;">Ascend 950DT NPU 数量</td><td style="padding:7px 6px;border-bottom:1px solid #ece7df;text-align:right;font-variant-numeric:tabular-nums;">64</td></tr>
+<tr style="background:#fcfbf8;"><td style="padding:7px 6px;border-bottom:1px solid #ece7df;text-align:left;">HBM 容量</td><td style="padding:7px 6px;border-bottom:1px solid #ece7df;text-align:right;font-variant-numeric:tabular-nums;">单 NPU 96 GB（单柜 64 × 96 GB）</td></tr>
+<tr><td style="padding:7px 6px;border-bottom:1px solid #ece7df;text-align:left;">HBM 峰值带宽</td><td style="padding:7px 6px;border-bottom:1px solid #ece7df;text-align:right;font-variant-numeric:tabular-nums;">单 NPU 4.0 TB/s</td></tr>
+<tr style="background:#fcfbf8;"><td style="padding:7px 6px;border-bottom:1px solid #ece7df;text-align:left;">FP16 / BF16 理论峰值算力</td><td style="padding:7px 6px;border-bottom:1px solid #ece7df;text-align:right;font-variant-numeric:tabular-nums;">单柜 31.1 PFLOPS</td></tr>
+<tr><td style="padding:7px 6px;border-bottom:1px solid #ece7df;text-align:left;">MXFP8 / HiF8 理论峰值算力</td><td style="padding:7px 6px;border-bottom:1px solid #ece7df;text-align:right;font-variant-numeric:tabular-nums;">单柜 58.8 PFLOPS</td></tr>
+<tr style="background:#fcfbf8;"><td style="padding:7px 6px;border-bottom:1px solid #ece7df;text-align:left;">MXFP4 理论峰值算力</td><td style="padding:7px 6px;border-bottom:1px solid #ece7df;text-align:right;font-variant-numeric:tabular-nums;">单柜 114.1 PFLOPS</td></tr>
+</tbody>
+</table>
+</section>
+<p style="margin:0 0 14px;text-align:justify;">华为以机柜维度公布峰值算力；将单柜 FP16/BF16 算力均分至 64 张 NPU，约合<strong>单 NPU 486 TFLOPS</strong> [6]。</p>
+<p style="margin:0 0 14px;text-align:justify;">第三代达芬奇（Da Vinci）AI Core 将擅长矩阵运算的 Cube 核与擅长激活、缩放、量化等计算的 Vector 核紧耦合在一起。直接数据交互与片上共享内存使两类核心能够以更少的数据搬运传递中间结果。Cube 核原生支持 MXFP8 与 MXFP4：在前述 MegaMoE 路径中，Cube 核执行两次专家矩阵乘，Vector 核执行融合的 SwiGLU、路由加权与重量化后处理，打包后的 MXFP4 结果直接送入第二次矩阵乘。</p>
+
+<h3 style="margin:24px 0 10px;font-size:16.5px;font-weight:700;line-height:1.4;color:#132337;">64 NPU 计算柜内的 UnifiedBus 拓扑</h3>
+<p style="margin:0 0 14px;text-align:justify;">每个 Ascend 950DT NPU 通过 I/O Die 对外提供共 15 条 112 GB/s 带宽链路用于 NPU 之间高速互联，<strong>单 NPU UnifiedBus 双向带宽最高可达 1.68 TB/s</strong>。在单个 64 NPU 计算柜内，<strong>单刀片上的 8 张 NPU 采用直连全互联（Full-mesh）</strong>，任意 NPU 可直达其余 7 张对等 NPU；<strong>跨 8 块刀片则通过 Clos 交换网络互联</strong>（图 10）[6]。</p>
+<section style="margin:18px 0 20px;text-align:center;"><img src="./fig10-hardware-zh.png" alt="图 10. Atlas 950 SuperPoD 机柜级架构与 UnifiedBus 拓扑示意图。" style="max-width:100%;height:auto;display:block;margin:0 auto;border:1px solid #e8e3db;border-radius:6px;" /><p style="margin:8px 0 0;font-size:13px;line-height:1.55;color:#64748b;text-align:center;">图 10. Atlas 950 SuperPoD 机柜级架构与 UnifiedBus 拓扑示意图。</p></section>
+<p style="margin:0 0 14px;text-align:justify;">更大的 EP 规模会同时改变专家部署方式与通信模式。在 EP64 下，每个 Rank 承载 <strong>7 个物理专家</strong>，路由激活会被分发（Dispatch）到持有目标专家的 Rank；完成专家矩阵乘后，Combine 再将输出返回至原始 Rank。机柜内互联网络为这类流量同时提供了直连与交换路径。EP64 的实测表现体现了 Dispatch 与 Combine 通信开销和每 Rank 专家数减少带来的计算收益之间的综合平衡。</p>
+
+<h2 style="margin:32px 0 14px;padding:8px 0 8px 12px;border-left:4px solid #c9801e;font-size:19px;font-weight:700;line-height:1.35;color:#132337;background:linear-gradient(90deg,#faf6ef 0%,#ffffff 100%);">展望</h2>
+<p style="margin:0 0 14px;text-align:justify;">感谢 DeepSeek 团队开源并分享 DeepSeek-V4.1-Flash 模型及其优化算子，为本文工作奠定了基础；同时感谢其发布 DeepInfer 并公布相关性能数据，为我们提供了极具价值的学习与对比参考。</p>
+<p style="margin:0 0 14px;text-align:justify;">下一步，我们将针对不同负载，在算子、调度等系统层面进一步优化性能。</p>
+
+<section style="margin-top:28px;padding-top:16px;border-top:1px solid #e4dfd7;">
+<p style="margin:0 0 10px;font-size:14px;font-weight:700;color:#132337;">参考链接</p>
+<p style="margin:0 0 6px;font-size:12.5px;line-height:1.6;color:#526478;word-break:break-all;">[1] DeepInfer 官方 Decode 性能曲线图：https://github.com/deepseek-ai/DeepInfer/blob/main/doc/images/decode_pareto_ascend.png</p>
+<p style="margin:0 0 6px;font-size:12.5px;line-height:1.6;color:#526478;word-break:break-all;">[2] vLLM Ascend Fine-Grained TP 指南：https://docs.vllm.ai/projects/ascend/en/latest/user_guide/feature_guide/Fine_grained_TP.html#working-principle</p>
+<p style="margin:0 0 6px;font-size:12.5px;line-height:1.6;color:#526478;word-break:break-all;">[3] vLLM Ascend LM Head 实现：https://github.com/vllm-project/vllm-ascend/blob/main/vllm_ascend/ops/vocab_parallel_embedding.py</p>
+<p style="margin:0 0 6px;font-size:12.5px;line-height:1.6;color:#526478;word-break:break-all;">[4] openEuler URMA 技术特性文档：https://docs.openeuler.org/en/docs/24.03_LTS_SP3/server/releasenotes/key_features.html</p>
+<p style="margin:0 0 6px;font-size:12.5px;line-height:1.6;color:#526478;word-break:break-all;">[5] 华为 Atlas 950 SuperPoD 发布公告：https://www.huawei.com/en/news/2026/3/mwc-superpod-ai</p>
+<p style="margin:0 0 6px;font-size:12.5px;line-height:1.6;color:#526478;word-break:break-all;">[6] Atlas 950 SuperPoD 产品规格：https://www.hiascend.com/en-sg/hardware/cluster</p>
+</section>
+
+</section>
+</body>
+</html>
